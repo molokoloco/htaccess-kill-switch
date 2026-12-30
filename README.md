@@ -100,7 +100,8 @@ Sauvegarder le `.htaccess` existant avant de le modifier. Pousser en **LF**, jam
 
 Dans le bloc collé, remplacer `votre-site.fr` par le domaine et
 `/kunden/homepages/NN/dXXXXXXXXX/htdocs/` par le chemin trouvé à l'étape 1. Le chemin garde son
-slash final avant `PAUSE.txt`.
+slash final avant `PAUSE.txt`. Les deux valeurs reviennent dans le second verrou, plus bas dans le même
+bloc : les remplacer aux deux endroits.
 
 **3. Recetter les deux sens, avant de confier l'interrupteur au client.**
 
@@ -114,6 +115,23 @@ curl -sI https://votre-site.fr/PAUSE.txt   # attendu : HTTP/2 403
 # renommer PAUSE.txt en PAUSE-OFF.txt
 curl -sI https://votre-site.fr/            # attendu : HTTP/2 200
 ```
+
+Pour contrôler le second verrou, il faut un sous-dossier qui a le défaut du piège 4. Créer
+`test-pause/` à la racine du site, avec un fichier `test.txt` et un `.htaccess` d'une seule ligne,
+`RewriteEngine Off`. Mettre en pause, puis demander `test.txt` deux fois : une fois en retirant le
+second verrou du `.htaccess`, une fois en le remettant.
+
+```bash
+curl -sI https://votre-site.fr/test-pause/test.txt  # sans le second verrou : 200 ; avec : 503
+curl -sI "https://votre-site.fr/wp-content/uploads/2026/07/photo.jpg?original"  # avec : 503
+```
+
+- 503 dès le premier essai : le dossier de test est mal fait, `.htaccess` absent ou mal nommé.
+- 200 au second : domaine ou chemin mal recopié, votre adresse IP exemptée, ou serveur qui ignore le
+  verrou.
+
+Supprimer `test-pause/` ensuite. Avec un accès SSH, `find . -mindepth 2 -name .htaccess` lancé à la
+racine donne les autres sous-dossiers à essayer.
 
 Tester en `http://` et en `https://`, avec et sans `www`, et sur chaque alias technique du domaine.
 Si l'hébergement porte plusieurs sites, vérifier surtout que les **voisins répondent toujours 200**
@@ -155,7 +173,14 @@ Derrière Cloudflare ou un autre proxy, `REMOTE_ADDR` porte l'adresse du proxy, 
 ligne ne marche pas telle quelle. Une box change d'adresse sans prévenir : vérifiez la vôtre le jour
 même.
 
-### Les 3 pièges documentés
+Le second verrou demande la même exception, sinon il vous bloque aussi. Ajoutez-la juste avant le
+dernier guillemet de sa ligne `<If`, points non échappés cette fois :
+
+```apache
+ && ! -R '203.0.113.42'
+```
+
+### Les 4 pièges documentés
 
 **Piège 1 : `%{DOCUMENT_ROOT}` ment, et il ment sans erreur.**
 Chez IONOS, mesuré sur deux vhosts distincts du même espace, `%{DOCUMENT_ROOT}` vaut `/var/www/html`
@@ -189,12 +214,31 @@ Corollaire du même mécanisme : Apache préfixe les variables d'environnement p
 sous-requête. D'où les **deux** lignes `Retry-After`, `env=JW_MAINT` et `env=REDIRECT_JW_MAINT`.
 Avec une seule, l'en-tête manque sur la réponse réellement envoyée.
 
+**Piège 4 : un sous-dossier dont le `.htaccess` contient un `RewriteEngine` échappe à la pause.**
+[Par défaut, un sous-dossier qui a ses propres directives `mod_rewrite` n'hérite plus de celles de son
+parent](https://httpd.apache.org/docs/current/rewrite/htaccess.html). Dès que `wp-content/` ou
+`uploads/` porte un `.htaccess` avec `RewriteEngine On` (ou `Off`), la règle de pause n'y est plus
+lue : les images sortent en 200, et un script s'y exécute. Avec `RewriteOptions Inherit`, les règles
+du parent [passent après celles du
+sous-dossier](https://httpd.apache.org/docs/current/mod/mod_rewrite.html#rewriteoptions), et un `[L]`
+local les arrête. L'extension Converter for Media est dans ce cas : `photo.jpg?original` restait
+servie en pleine pause.
+
+D'où le second verrou du bloc : un `RedirectMatch 503`, qui relève de `mod_alias`, dans un `<If>` qui
+teste le même fichier témoin. Rejoué sur un Apache 2.4.52, il rend 503 dans toutes les configurations
+de sous-dossier essayées. `RewriteOptions InheritDownBefore` à la racine ne suffit pas : ni le `[L]`
+de Converter for Media ni un `RewriteEngine Off` ne sont couverts. Le verrou garde sa condition
+d'hôte, sans laquelle il coupe les voisins du piège 2, même ceux qui ont leur propre `RewriteEngine`.
+Un chemin exclu dans le premier verrou, ou une `maintenance.html` déplacée, demande le même changement
+dans le `RedirectMatch`.
+
 ### Si vous administrez le serveur
 
 Le `.htaccess` est fait pour le cas où l'on n'a pas la main sur la machine. Si vous l'avez, mettez la
 règle dans la configuration du serveur : elle y est plus rapide (aucun `.htaccess` à chercher et
 relire à chaque requête) et plus difficile à neutraliser par un fichier déposé dans un répertoire
-d'upload.
+d'upload. Le piège 4 ne s'y pose pas : une règle écrite dans le vhost passe avant tous les
+`.htaccess`.
 
 | Fichier | Pour |
 |---|---|
@@ -243,6 +287,17 @@ explicitement qu'on peut remonter les `if` au niveau `server`, « où c'est sûr
   dans [`vhost-nginx-kill-switch.conf`](vhost-nginx-kill-switch.conf), audité contre la
   documentation officielle. Sur un mutualisé nginx, vous n'avez pas cet accès : demandez à
   l'hébergeur.
+- **Le second verrou demande Apache 2.4**, la version qui a introduit `<If>`. Un Apache 2.2 l'ignore,
+  grâce au test `mod_authz_core` : sans lui, tout le site répondrait 500. LiteSpeed Enterprise lit
+  `<If>` depuis [sa version
+  6.0](https://www.litespeedtech.com/products/litespeed-web-server/release-log), mais le verrou n'y a
+  pas été testé : contrôlez-le avec le dossier `test-pause/` de l'étape 3. OpenLiteSpeed [ne reprend
+  d'Apache que les règles de réécriture](https://docs.openlitespeed.org/config/rewriterules/) : il
+  ignore ce verrou sans message.
+- **Ça bloque le renouvellement Let's Encrypt par HTTP.** `/.well-known/acme-challenge/` répond 503
+  comme le reste. Pour une pause de plusieurs semaines, l'exclure dans les deux verrous :
+  `RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/` avec les autres conditions du premier, et
+  `|\.well-known/acme-challenge/` juste après `robots\.txt$` dans le `RedirectMatch` du second.
 - **Ça laisse le cache tiers en travers.** Un CDN ou un cache de page peut continuer à servir des
   copies HTML pendant plusieurs minutes. Purger après avoir basculé l'interrupteur.
 
@@ -302,10 +357,24 @@ else is dead. Both flag files return 403 over HTTP.
    __DIR__;` at the root for thirty seconds, call it, then delete it.
 2. **Copy the files.** Paste `htaccess-kill-switch.conf` at the **top** of the existing `.htaccess`
    (back it up first, upload in **LF**), then `maintenance.html` and `PAUSE-OFF.txt` at the root.
-   Replace `votre-site.fr` with your domain and the placeholder path with the real one.
+   Replace `votre-site.fr` with your domain and the placeholder path with the real one, in **both**
+   locks of the block.
 3. **Test both directions** with `curl -sI` before handing the switch over: 200, rename to
    `PAUSE.txt`, 503 with `retry-after`, `robots.txt` still 200, flag file 403, rename back, 200.
    Test http and https, www and non-www, and check that neighbouring sites still answer 200.
+   To check the second lock you need a subfolder that has the trap 4 problem. Create `test-pause/` at
+   the site root with a `test.txt` file and a one-line `.htaccess`: `RewriteEngine Off`. While paused,
+   request `test.txt` twice: once with the second lock removed from the `.htaccess`, once with it back.
+
+   ```bash
+   curl -sI https://votre-site.fr/test-pause/test.txt  # without the second lock: 200; with it: 503
+   curl -sI "https://votre-site.fr/wp-content/uploads/2026/07/photo.jpg?original"  # with it: 503
+   ```
+
+   A 503 on the first try means the test folder is wrong: missing or misnamed `.htaccess`. A 200 on the
+   second means a mistyped domain or path, your own IP being exempted, or a server that ignores the
+   lock. Delete `test-pause/` afterwards. Over SSH, `find . -mindepth 2 -name .htaccess` from the site
+   root lists the other subfolders to try.
 
 ### Web file manager, by host (2026)
 
@@ -337,7 +406,14 @@ Uncomment it, put in your public IP with escaped dots, one line per address. Beh
 any other proxy, `REMOTE_ADDR` holds the proxy's address, not yours: the line will not work as is.
 Home connections change address without notice: check yours on the day.
 
-### The 3 documented traps
+The second lock needs the same exception, otherwise it blocks you too. Add it right before the last
+quote of its `<If` line, dots unescaped this time:
+
+```apache
+ && ! -R '203.0.113.42'
+```
+
+### The 4 documented traps
 
 1. **`%{DOCUMENT_ROOT}` lies, silently.** On IONOS it reads `/var/www/html` for every vhost of the
    space. The `-f` test always fails, while `%{DOCUMENT_ROOT} -d` returns **true**, so a rule
@@ -352,12 +428,27 @@ Home connections change address without notice: check yours on the day.
    `RewriteCond %{REQUEST_URI} !^/maintenance[.]html$` inside the canonical block. Same mechanism
    explains the **two** `Retry-After` lines: Apache prefixes env vars with `REDIRECT_` in the
    subrequest.
+4. **A subfolder whose `.htaccess` contains a `RewriteEngine` escapes the pause.** [By default, a
+   subfolder with its own `mod_rewrite` directives no longer inherits those of its
+   parent](https://httpd.apache.org/docs/current/rewrite/htaccess.html). As soon as `wp-content/` or
+   `uploads/` holds an `.htaccess` with `RewriteEngine On` (or `Off`), the pause rule is no longer
+   read there: images answer 200 and scripts run. With `RewriteOptions Inherit`, parent rules [run
+   after the local ones](https://httpd.apache.org/docs/current/mod/mod_rewrite.html#rewriteoptions),
+   and a local `[L]` stops them. The Converter for Media plugin is one such case:
+   `photo.jpg?original` was still served during a pause. Hence the second lock: a `RedirectMatch
+   503`, from `mod_alias`, inside an `<If>` that tests the same flag file. Replayed on Apache
+   2.4.52, it answers 503 in every subfolder setup tried. `RewriteOptions InheritDownBefore` at the
+   root is not enough: it covers neither the `[L]` of Converter for Media nor `RewriteEngine Off`.
+   Keep the host guard: without it, this lock takes down the neighbours from trap 2, even those with
+   their own `RewriteEngine`. A path excluded in the first lock, or a relocated `maintenance.html`,
+   needs the same change in the `RedirectMatch`.
 
 ### If you run the server yourself
 
 The `.htaccess` version exists for the case where you have no access to the machine. If you do have
 it, put the rule in the server config instead: it is faster (no `.htaccess` lookup on every request)
-and it cannot be neutralised by a file dropped into an upload directory.
+and it cannot be neutralised by a file dropped into an upload directory. Trap 4 does not apply there:
+a rule written in the vhost runs before any `.htaccess`.
 
 | File | For |
 |---|---|
@@ -397,6 +488,17 @@ It cuts. It does not fix, and it does not clean.
   need access to the machine. The exact equivalent ships as
   [`vhost-nginx-kill-switch.conf`](vhost-nginx-kill-switch.conf), audited against the official docs.
   On shared nginx hosting you do not have that access: ask the host.
+- The second lock needs Apache 2.4, the version that introduced `<If>`. Apache 2.2 skips it thanks to
+  the `mod_authz_core` test: without it, the whole site would answer 500. LiteSpeed Enterprise has read
+  `<If>` since [version 6.0](https://www.litespeedtech.com/products/litespeed-web-server/release-log),
+  but the lock has not been tested on it: check with the `test-pause/` folder of step 3. OpenLiteSpeed
+  [only supports Apache's rewrite rules](https://docs.openlitespeed.org/config/rewriterules/) and ignores
+  this lock without any message.
+- It blocks Let's Encrypt renewals over HTTP: `/.well-known/acme-challenge/` answers 503 like the rest.
+  For a pause of several weeks, exclude it in both locks:
+  `RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/` with the other conditions of the first
+  one, and `|\.well-known/acme-challenge/` right after `robots\.txt$` in the
+  `RedirectMatch` of the second.
 - Third-party caches and CDNs may keep serving HTML copies. Purge after flipping the switch.
 
 ### License
