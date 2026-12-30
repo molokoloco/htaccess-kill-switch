@@ -232,6 +232,19 @@ d'hôte, sans laquelle il coupe les voisins du piège 2, même ceux qui ont leur
 Un chemin exclu dans le premier verrou, ou une `maintenance.html` déplacée, demande le même changement
 dans le `RedirectMatch`.
 
+La règle anti-reshell de `htaccess-complet-exemple.conf` avait le même défaut, site en ligne compris :
+dès que `uploads/` ou `wp-content/` avait son propre `RewriteEngine`, un script PHP déposé dans
+`uploads/` s'exécutait. Même sans cela, elle laissait passer `shell.php/abc`, `shell.php.jpg`, `.phar`
+et `.php8`. Depuis le 30 décembre 2026, un `RedirectMatch 403` la double et le motif couvre ces
+formes. Si vous avez copié un de ces fichiers avant cette date :
+
+- `htaccess-complet-exemple.conf` : reprenez le bloc « Anti-reshell » et le `FilesMatch` des fichiers
+  sensibles, qui bloque maintenant aussi `debug.log`. Les deux valent aussi pour les sites voisins
+  rangés sous le même docroot, même ceux qui ont leur propre `RewriteEngine` : un script PHP dans leur
+  `uploads/` répondra 403.
+- `vhost-apache-kill-switch.conf` : reprenez le `FilesMatch` du dossier `uploads`. Le sien ignorait les
+  majuscules (`SHELL.PHP`), `shell.php.jpg`, `.phar` et `.php8`.
+
 ### Si vous administrez le serveur
 
 Le `.htaccess` est fait pour le cas où l'on n'a pas la main sur la machine. Si vous l'avez, mettez la
@@ -277,7 +290,8 @@ explicitement qu'on peut remonter les `if` au niveau `server`, « où c'est sûr
 - **Ça ne bloque pas l'attaquant déjà dedans.** Un accès SFTP ou une session admin volée continue de
   fonctionner : le 503 concerne le trafic HTTP public, pas les autres canaux. La règle anti-reshell
   du fichier complet limite l'exécution de PHP dans `uploads/`, ce qui est un durcissement, pas une
-  garantie.
+  garantie : un attaquant qui y dépose son propre `.htaccess` peut la lever. `AllowOverride None`, dans
+  la version vhost, ferme ce cas.
 - **Ça ne protège pas le back-office.** `/wp-admin` répond 503 comme le reste. Utile pour couper les
   bots, inutile comme contrôle d'accès. Un vrai verrou, c'est un `.htpasswd` ou un filtre IP.
 - **Ça ne surveille rien.** Personne n'est prévenu quand le site tombe pour de vrai. Brancher une
@@ -443,6 +457,19 @@ quote of its `<If` line, dots unescaped this time:
    their own `RewriteEngine`. A path excluded in the first lock, or a relocated `maintenance.html`,
    needs the same change in the `RedirectMatch`.
 
+   The rule that blocks PHP in `uploads/`, in `htaccess-complet-exemple.conf`, had the same flaw,
+   even with the site online: once `uploads/` or `wp-content/` had its own `RewriteEngine`, a PHP
+   script dropped into `uploads/` would run. Even without that, it let `shell.php/abc`,
+   `shell.php.jpg`, `.phar` and `.php8` through. Since 30 December 2026 a `RedirectMatch 403` backs it
+   up and the pattern covers those forms. If you copied one of these files before that date:
+
+   - `htaccess-complet-exemple.conf`: take the "Anti-reshell" block again, along with the `FilesMatch`
+     for sensitive files, which now blocks `debug.log` too. Both also apply to neighbour sites stored
+     under the same docroot, even those with their own `RewriteEngine`: a PHP script in their
+     `uploads/` will answer 403.
+   - `vhost-apache-kill-switch.conf`: take the `FilesMatch` of the `uploads` directory again. The old
+     one missed uppercase names (`SHELL.PHP`), `shell.php.jpg`, `.phar` and `.php8`.
+
 ### If you run the server yourself
 
 The `.htaccess` version exists for the case where you have no access to the machine. If you do have
@@ -481,7 +508,9 @@ reputation is titled *"If is Evil… when used in location context"* and explici
 It cuts. It does not fix, and it does not clean.
 
 - Not a remediation: a hacked site stays hacked behind its 503, and the entry point stays open.
-- Does not lock out an attacker already inside: stolen SFTP or admin sessions are unaffected.
+- Does not lock out an attacker already inside: stolen SFTP or admin sessions are unaffected. The rule
+  that blocks PHP in `uploads/` is hardening, not a guarantee: an attacker who drops an `.htaccess`
+  there can lift it. `AllowOverride None`, in the vhost version, closes that.
 - Not access control: `/wp-admin` returns 503 like everything else. Use `.htpasswd` or an IP filter.
 - No monitoring: add an uptime probe, and configure it to ignore intentional 503s.
 - Apache only, in its `.htaccess` form. Nginx reads no `.htaccess`: its config is centralised, so you
